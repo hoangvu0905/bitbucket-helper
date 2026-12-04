@@ -1,111 +1,258 @@
-// Content script for Jira issue pages (registered for the configured Jira domain)
-// Adds a "Bitbucket" button that shows the pull requests of the issue
+// Content script for Jira pages (registered for the configured Jira domain)
+// Adds a "Bitbucket" button and a "More actions" menu item that show the pull requests of the issue
 
-// Container the button is added to
-const JIRA_STATUS_SELECTOR = 'div[data-testid="issue.views.issue-base.context.status-and-approvals-wrapper.status-and-approval"]>div';
+const STATUS_ACTIONS_SELECTOR = '[data-testid="status-category-actions-container.status-category-actions-container"] [data-actions-wrapped]';
+
+const BUTTON_PLACEMENTS = [
+  {
+    selector: `${STATUS_ACTIONS_SELECTOR} + div > div`,
+    className: 'bitbucket-pr-button-toolbar',
+    prepend: true
+  },
+  {
+    selector: STATUS_ACTIONS_SELECTOR,
+    className: 'bitbucket-pr-button-toolbar',
+    prepend: false
+  },
+  {
+    selector: 'div[data-testid="issue.views.issue-base.context.status-and-approvals-wrapper.status-and-approval"]>div',
+    className: 'bitbucket-pr-button-status',
+    prepend: false
+  }
+];
+
+const CURRENT_ISSUE_KEY_SELECTOR = '[data-testid="issue.views.issue-base.foundation.breadcrumbs.current-issue.item"]';
+const MORE_ACTIONS_MENU_SELECTOR = '[data-testid="meatball-menu.content"]';
+const ISSUE_MORE_ACTIONS_CONTENT_SELECTOR = '[data-testid^="issue-meatball-menu"]';
+const MENU_ITEM_TITLE_SELECTOR = '[data-item-title]';
+const JIRA_KEY_PATTERN = /^[A-Z][A-Z\d_]*-\d+$/;
 
 const BUTTON_ID = 'bitbucket-pr-button';
 const BUTTON_LABEL = 'Bitbucket';
+const MENU_SECTION_ID = 'bitbucket-pr-menu-section';
+const MENU_ITEM_LABEL = 'Bitbucket pull requests';
+const PAGE_CHECK_DELAY = 200;
 
 // Prefix of the sessionStorage keys caching the table data per Jira key
 const STORED_TABLE_KEY = 'bitbucket-pr-table';
 
 // Jira keys auto-load has already fetched, so a re-added button does not fetch again
 const autoLoadedKeys = new Set();
+const loadingKeys = new Set();
 
-// Wait for the page to load
-function init() {
-  // Wait a bit for Jira to render
-  setTimeout(addBitbucketButton, 2000);
+let pageCheckScheduled = false;
+
+function schedulePageCheck() {
+  if (pageCheckScheduled) {
+    return;
+  }
+  pageCheckScheduled = true;
+  setTimeout(() => {
+    pageCheckScheduled = false;
+    syncButton();
+    syncMoreActionsMenu();
+  }, PAGE_CHECK_DELAY);
 }
 
-/**
- * Check if auto-load is enabled and fetch data
- * Runs whenever the button is added, since Jira may render the button container late or re-render it
- */
-async function checkAndAutoLoad() {
-  const settings = await chrome.storage.local.get(['autoLoadData']);
-  if (settings.autoLoadData !== true) {
-    return;
+function getJiraKey() {
+  return getJiraKeyFromPage() || getJiraKeyFromUrl();
+}
+
+function getJiraKeyFromPage() {
+  const element = document.querySelector(CURRENT_ISSUE_KEY_SELECTOR);
+  const text = element ? element.textContent.trim() : '';
+  return JIRA_KEY_PATTERN.test(text) ? text : null;
+}
+
+function getJiraKeyFromUrl() {
+  const selectedIssue = new URLSearchParams(window.location.search).get('selectedIssue');
+  if (selectedIssue && JIRA_KEY_PATTERN.test(selectedIssue)) {
+    return selectedIssue;
   }
 
-  const jiraKey = getJiraKeyFromUrl();
-  if (!jiraKey) {
-    return;
-  }
+  const match = window.location.pathname.match(/\/browse\/([A-Z][A-Z\d_]*-\d+)/);
+  return match ? match[1] : null;
+}
 
-  // Check if we already have stored table for this Jira key
-  const storedTable = getStoredTable(jiraKey);
-  if (storedTable) {
-    // Display stored table immediately
-    displayStoredTable(storedTable);
-    return;
+function findButtonPlacement() {
+  for (const placement of BUTTON_PLACEMENTS) {
+    const container = document.querySelector(placement.selector);
+    if (container) {
+      return { ...placement, container };
+    }
   }
+  return null;
+}
 
-  if (autoLoadedKeys.has(jiraKey)) {
-    return;
-  }
-
+function syncButton() {
+  const placement = findButtonPlacement();
+  const jiraKey = getJiraKey();
   const button = document.getElementById(BUTTON_ID);
+
   if (button) {
-    autoLoadedKeys.add(jiraKey);
-    loadPullRequests(button, jiraKey, true);
+    if (placement && button.parentElement === placement.container && button.dataset.jiraKey === jiraKey) {
+      return;
+    }
+    button.remove();
+  }
+
+  if (placement && jiraKey) {
+    addBitbucketButton(placement, jiraKey);
   }
 }
 
 /**
  * Add Bitbucket button to Jira page
  */
-function addBitbucketButton() {
-  // Find the target container
-  const container = document.querySelector(JIRA_STATUS_SELECTOR);
-
-  if (!container) {
-    console.log('Jira status container not found, retrying...');
-    setTimeout(addBitbucketButton, 1000);
-    return;
-  }
-
-  // Check if button already exists
-  if (document.getElementById(BUTTON_ID)) {
-    return;
-  }
-
-  // Create button
+function addBitbucketButton(placement, jiraKey) {
   const button = document.createElement('button');
   button.id = BUTTON_ID;
-  button.className = 'bitbucket-pr-button';
-  button.textContent = BUTTON_LABEL;
+  button.type = 'button';
+  button.className = `bitbucket-pr-button ${placement.className}`;
   button.title = 'View Bitbucket Pull Requests';
+  button.dataset.jiraKey = jiraKey;
+  button.addEventListener('click', () => showPullRequests(jiraKey));
 
-  // Add click handler
-  button.addEventListener('click', handleButtonClick);
+  renderButton(button);
+  if (placement.prepend) {
+    placement.container.prepend(button);
+  } else {
+    placement.container.appendChild(button);
+  }
 
-  // Insert button
-  container.appendChild(button);
-
-  // Check if auto-load is enabled
-  checkAndAutoLoad();
+  checkAndAutoLoad(jiraKey);
 }
 
 /**
- * Handle button click
+ * Check if auto-load is enabled and fetch data
+ * Runs whenever the button is added, since Jira may render the button container late or re-render it
  */
-function handleButtonClick(event) {
-  const button = event.target;
-
-  // Get Jira key from URL
-  const jiraKey = getJiraKeyFromUrl();
-
-  if (!jiraKey) {
-    showError('Could not extract Jira issue key from URL');
+async function checkAndAutoLoad(jiraKey) {
+  const settings = await chrome.storage.local.get(['autoLoadData']);
+  if (settings.autoLoadData !== true) {
     return;
   }
 
-  // Check if we have stored table data
+  if (getStoredTable(jiraKey) || autoLoadedKeys.has(jiraKey)) {
+    return;
+  }
+
+  autoLoadedKeys.add(jiraKey);
+  loadPullRequests(jiraKey, true);
+}
+
+function syncMoreActionsMenu() {
+  const menu = document.querySelector(MORE_ACTIONS_MENU_SELECTOR);
+  if (!menu || !menu.querySelector(ISSUE_MORE_ACTIONS_CONTENT_SELECTOR)) {
+    return;
+  }
+
+  const jiraKey = getJiraKey();
+  const section = document.getElementById(MENU_SECTION_ID);
+  if (section) {
+    if (menu.contains(section) && section.dataset.jiraKey === jiraKey) {
+      return;
+    }
+    section.remove();
+  }
+
+  if (jiraKey) {
+    addMenuSection(menu, jiraKey);
+  }
+}
+
+function addMenuSection(menu, jiraKey) {
+  const { section, item, title } = createMenuSection(menu);
+  section.id = MENU_SECTION_ID;
+  section.dataset.jiraKey = jiraKey;
+  title.textContent = menuItemLabel(jiraKey);
+
+  item.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    closeMoreActionsMenu(menu);
+    showPullRequests(jiraKey);
+  });
+
+  menu.insertBefore(section, menu.firstChild);
+}
+
+function createMenuSection(menu) {
+  const template = [...menu.querySelectorAll('[role="menuitem"]')]
+    .find(item => !item.hasAttribute('aria-haspopup') && item.querySelector(MENU_ITEM_TITLE_SELECTOR));
+  if (!template) {
+    return createPlainMenuSection();
+  }
+
+  const templateSection = topLevelChild(menu, template);
+  const section = templateSection.cloneNode(true);
+  const item = elementAtPath(section, childIndexPath(templateSection, template));
+  removeAllButPath(section, item);
+
+  const title = item.querySelector(MENU_ITEM_TITLE_SELECTOR);
+  removeAllButPath(item, title);
+
+  section.querySelectorAll('[id]').forEach(element => element.removeAttribute('id'));
+  item.removeAttribute('aria-disabled');
+  return { section, item, title };
+}
+
+function childIndexPath(ancestor, element) {
+  const path = [];
+  for (let node = element; node !== ancestor; node = node.parentElement) {
+    path.unshift([...node.parentElement.children].indexOf(node));
+  }
+  return path;
+}
+
+function elementAtPath(root, path) {
+  return path.reduce((node, index) => node.children[index], root);
+}
+
+function removeAllButPath(root, element) {
+  for (let node = element; node !== root; node = node.parentElement) {
+    [...node.parentElement.children]
+      .filter(sibling => sibling !== node)
+      .forEach(sibling => sibling.remove());
+  }
+}
+
+function createPlainMenuSection() {
+  const section = document.createElement('div');
+  section.className = 'bitbucket-pr-menu-section';
+
+  const item = document.createElement('button');
+  item.type = 'button';
+  item.setAttribute('role', 'menuitem');
+  item.className = 'bitbucket-pr-menu-item';
+  section.appendChild(item);
+
+  return { section, item, title: item };
+}
+
+function topLevelChild(ancestor, element) {
+  let child = element;
+  while (child.parentElement !== ancestor) {
+    child = child.parentElement;
+  }
+  return child;
+}
+
+function closeMoreActionsMenu(menu) {
+  menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+}
+
+function menuItemLabel(jiraKey) {
+  if (loadingKeys.has(jiraKey)) {
+    return `${MENU_ITEM_LABEL} (loading...)`;
+  }
+  const count = storedPullRequestCount(jiraKey);
+  return count > 0 ? `${MENU_ITEM_LABEL} (${count})` : MENU_ITEM_LABEL;
+}
+
+function showPullRequests(jiraKey) {
   const storedTable = getStoredTable(jiraKey);
   if (storedTable) {
-    // Just show the popup with stored data if we have PRs
     if (storedTable.pullRequests.length > 0) {
       showPRPopup(storedTable.pullRequests);
     } else {
@@ -114,108 +261,82 @@ function handleButtonClick(event) {
     return;
   }
 
-  loadPullRequests(button, jiraKey, false);
+  if (loadingKeys.has(jiraKey)) {
+    showMessage('Pull requests are loading...');
+    return;
+  }
+
+  loadPullRequests(jiraKey, false);
 }
 
 /**
  * Request pull requests from the background script and update the button
  * Auto-load only updates the button: it shows no popup, and stays silent on errors and empty results
  */
-async function loadPullRequests(button, jiraKey, isAutoLoad) {
-  setLoading(button);
+async function loadPullRequests(jiraKey, isAutoLoad) {
+  loadingKeys.add(jiraKey);
+  refreshIssueControls(jiraKey);
 
   let response;
   try {
     response = await chrome.runtime.sendMessage({ action: 'getPullRequests', jiraKey });
   } catch (error) {
     console.error('Runtime error:', error);
-    handleError(currentButton(button), 'Extension error: ' + error.message);
+    response = { success: false, message: 'Extension error: ' + error.message };
+  } finally {
+    loadingKeys.delete(jiraKey);
+  }
+
+  if (response.success && response.pullRequests.length > 0) {
+    storeTable(jiraKey, response.pullRequests);
+  }
+  refreshIssueControls(jiraKey);
+
+  if (isAutoLoad || getJiraKey() !== jiraKey) {
     return;
   }
 
-  button = currentButton(button);
-
-  if (isAutoLoad) {
-    if (response.success && response.pullRequests.length > 0) {
-      handleSuccess(button, response.pullRequests, response.message, jiraKey, true);
-    } else {
-      resetButton(button);
-    }
-  } else if (response.success) {
-    handleSuccess(button, response.pullRequests, response.message, jiraKey);
+  if (!response.success) {
+    showError(response.message);
+  } else if (response.pullRequests.length > 0) {
+    showPRPopup(response.pullRequests);
   } else {
-    handleError(button, response.message);
+    showMessage(response.message || 'No pull requests found');
   }
 }
 
-/**
- * Get the button currently on the page (Jira may re-render it while a request is pending)
- */
-function currentButton(fallback) {
-  return document.getElementById(BUTTON_ID) || fallback;
+function refreshIssueControls(jiraKey) {
+  const button = document.getElementById(BUTTON_ID);
+  if (button && button.dataset.jiraKey === jiraKey) {
+    renderButton(button);
+  }
+
+  const section = document.getElementById(MENU_SECTION_ID);
+  if (section && section.dataset.jiraKey === jiraKey) {
+    const title = section.querySelector(MENU_ITEM_TITLE_SELECTOR) || section.querySelector('[role="menuitem"]');
+    title.textContent = menuItemLabel(jiraKey);
+  }
 }
 
-/**
- * Get Jira key from current URL
- */
-function getJiraKeyFromUrl() {
-  const match = window.location.pathname.match(/\/browse\/([A-Z\d]+-\d+)/);
-  return match ? match[1] : null;
-}
+function renderButton(button) {
+  const jiraKey = button.dataset.jiraKey;
+  const isLoading = loadingKeys.has(jiraKey);
+  const count = storedPullRequestCount(jiraKey);
 
-/**
- * Handle successful PR fetch
- */
-function handleSuccess(button, pullRequests, message, jiraKey, isAutoLoad = false) {
-  resetButton(button);
+  button.disabled = isLoading;
+  button.classList.toggle('loading', isLoading);
+  button.classList.toggle('has-prs', count > 0);
 
-  if (pullRequests.length > 0) {
-    // Change button to green
-    button.classList.add('has-prs');
-    button.textContent = `${BUTTON_LABEL} (${pullRequests.length})`;
-
-    // Show popup with PRs only if not from auto-load
-    if (!isAutoLoad) {
-      showPRPopup(pullRequests);
-    }
-
-    // Store the table data
-    storeTable(jiraKey, pullRequests);
+  if (isLoading) {
+    button.textContent = 'Loading...';
   } else {
-    // No PRs found
-    button.classList.remove('has-prs');
-    if (!isAutoLoad) {
-      showMessage(message || 'No pull requests found');
-    }
+    button.textContent = count > 0 ? `${BUTTON_LABEL} (${count})` : BUTTON_LABEL;
   }
 }
 
-/**
- * Handle error
- */
-function handleError(button, message) {
-  resetButton(button);
-  showError(message);
-}
-
-/**
- * Set button loading state
- */
-function setLoading(button) {
-  button.classList.add('loading');
-  button.textContent = 'Loading...';
-  button.disabled = true;
-}
-
-/**
- * Reset button state
- */
-function resetButton(button) {
-  button.disabled = false;
-  button.classList.remove('loading');
-  if (!button.classList.contains('has-prs')) {
-    button.textContent = BUTTON_LABEL;
-  }
+function storedPullRequestCount(jiraKey) {
+  const storedTable = getStoredTable(jiraKey);
+  return storedTable ? storedTable.pullRequests.length : 0;
 }
 
 /**
@@ -412,40 +533,7 @@ function getStoredTable(jiraKey) {
   }
 }
 
-/**
- * Display stored table data
- */
-function displayStoredTable(tableData) {
-  const button = document.getElementById(BUTTON_ID);
-  if (button) {
-    if (tableData.pullRequests.length > 0) {
-      button.classList.add('has-prs');
-      button.textContent = `${BUTTON_LABEL} (${tableData.pullRequests.length})`;
-    } else {
-      button.classList.remove('has-prs');
-      button.textContent = BUTTON_LABEL;
-    }
-  }
-}
+schedulePageCheck();
 
-// Initialize when DOM is ready
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', init);
-} else {
-  init();
-}
-
-// Watch for button removal in single-page app
-const observer = new MutationObserver(() => {
-  // Check if button exists
-  const button = document.getElementById(BUTTON_ID);
-  const container = document.querySelector(JIRA_STATUS_SELECTOR);
-
-  if (!button && container) {
-    // Button doesn't exist but container exists, add it
-    console.log('Bitbucket button not found, adding...');
-    addBitbucketButton();
-  }
-});
-
+const observer = new MutationObserver(schedulePageCheck);
 observer.observe(document, { subtree: true, childList: true });

@@ -9,9 +9,34 @@
   font-weight: 500;
   cursor: pointer;
   transition: all 0.3s ease;
-  margin-bottom: 16px;
   height: 32px;
   font-family: inherit;
+}
+
+.bitbucket-pr-button-status {
+  margin-bottom: 16px;
+}
+
+.bitbucket-pr-button-toolbar {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 0 12px;
+}
+
+.bitbucket-pr-menu-item {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  background: none;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.bitbucket-pr-menu-item:hover {
+  background-color: rgba(9, 30, 66, 0.06);
 }
 
 .bitbucket-pr-button:hover {

@@ -48,7 +48,7 @@ The Jira and Bitbucket hosts are user configuration, not part of the manifest. T
 
 Two cache layers: an in-memory map in the service worker (`CACHE_DURATION`, 5 s) and per-tab `sessionStorage` in the Jira content script with no expiry (cleared on reload).
 
-The Jira content script also has to survive Jira's SPA re-rendering: it watches for its "Bitbucket" button being removed and re-injects it.
+The Jira content script runs on every page of the Jira domain, because Jira is a SPA (issues also open in a dialog or side panel from filters and boards). On each DOM change (throttled) it reads the issue key from the issue breadcrumb, else from the `selectedIssue` query parameter, else from `/browse/<KEY>` in the path, and re-places its "Bitbucket" button and its "More actions" (3 dots) menu item for that key. `BUTTON_PLACEMENTS` lists the button containers in order of preference: the new issue view first, then the classic one, so a Jira UI rollback keeps working. The menu item clones the styling of an existing item of the menu.
 
 ### Options page repository picker
 
