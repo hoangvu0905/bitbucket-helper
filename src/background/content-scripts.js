@@ -7,7 +7,7 @@ const CONTENT_SCRIPTS = [
   {
     id: 'jira-content',
     domainKey: 'jiraDomain',
-    path: '/browse/*',
+    path: '/*',
     js: ['src/content/jira/jira-content.js'],
     css: ['src/content/jira/jira.css']
   },

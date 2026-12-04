@@ -81,19 +81,20 @@ There is no default selection; without repositories only the commit-based lookup
 
 ### Viewing Pull Requests in Jira
 
-1. Navigate to a Jira issue page (e.g., `https://<your-jira-domain>/browse/PROJECT-123`)
-2. Look for the "Bitbucket" button in the issue header
-3. Click the button to fetch related pull requests
-4. If PRs are found:
-   - The button turns green
+1. Open a Jira issue: its page (e.g., `https://<your-jira-domain>/browse/PROJECT-123`), or an issue opened from a filter, search or board
+2. Click the "Bitbucket" button next to the issue status (next to the Watch button in the new Jira issue view), or choose **Bitbucket pull requests** in the issue's **More actions** (3 dots) menu
+3. If PRs are found:
+   - The button turns green and shows the number of PRs
    - A popup displays all PR links
    - Click any link to open the PR in a new tab
+
+Both the new and the classic Jira issue view are supported.
 
 ## How It Works
 
 ### API Flow
 
-1. **Extract Jira Key**: Gets the issue key from the URL (e.g., `PROJECT-123`)
+1. **Extract Jira Key**: Gets the issue key (e.g., `PROJECT-123`) from the issue breadcrumb on the page, else from the URL (`selectedIssue=PROJECT-123` of a filter or board, or `/browse/PROJECT-123`)
 2. **Fetch Commits**: Calls Bitbucket API to get all commits linked to the Jira issue
    - Endpoint: `https://{bitbucketDomain}/rest/jira/latest/issues/{jiraKey}/commits`
 3. **Extract Repository Info**: Parses commit data to get:
@@ -139,7 +140,7 @@ There is no build step: the folder is loaded as-is with "Load unpacked".
     │   └── content-scripts.js     # Registers content scripts for the configured domains
     ├── content/                   # Content scripts (classic scripts, no imports)
     │   ├── jira/
-    │   │   ├── jira-content.js    # "Bitbucket" button, PR popup and notifications on Jira issues
+    │   │   ├── jira-content.js    # "Bitbucket" button, More actions menu item, PR popup and notifications on Jira issues
     │   │   └── jira.css
     │   └── bitbucket/
     │       └── bitbucket-content.js  # Jira link rewriting on Bitbucket
@@ -173,10 +174,12 @@ Runs as an ES module (`"type": "module"` in `manifest.json`), split by concern:
 
 ### Jira Content Script (`src/content/jira/jira-content.js`)
 
-- Injects the "Bitbucket" button into Jira pages
+- Runs on every page of the Jira domain (Jira is a single-page app: issues also open in a dialog or side panel from filters and boards)
+- Finds the issue key on the page or in the URL
+- Injects the "Bitbucket" button next to the issue status (new and classic issue view) and a **Bitbucket pull requests** item into the More actions (3 dots) menu
 - Handles user interactions and auto-load
 - Displays PR popup and notifications
-- Watches for button removal in Jira's SPA
+- Re-adds the button and menu item when Jira re-renders the issue or another issue is opened
 
 ### Bitbucket Content Script (`src/content/bitbucket/bitbucket-content.js`)
 
@@ -214,7 +217,8 @@ The extension handles several error scenarios:
 - Check that the Jira and Bitbucket domains are configured in the options page and site access was allowed
 - Wait a few seconds for the page to load
 - Refresh the Jira page (required after changing the domains)
-- Check that you're on a Jira issue page (URL matches `/browse/*`)
+- Check that a Jira issue is open (its page, or an issue opened from a filter or board)
+- Use **Bitbucket pull requests** in the issue's More actions (3 dots) menu, which works even if Jira moved the status area
 
 ### "Invalid token" or "Invalid cookie" error
 
